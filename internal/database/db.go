@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
@@ -14,12 +13,19 @@ import (
 // DB holds the database connection
 var DB *gorm.DB
 
-// Connect establishes database connection
+// Connect establishes database connection using the appropriate driver
 func Connect(cfg config.DatabaseConfig) error {
-	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?charset=utf8mb4&parseTime=True&loc=Local",
-		cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Name)
+	// Get the appropriate driver using factory pattern
+	driver, err := GetDriver(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to get database driver: %w", err)
+	}
 
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
+	// Get the dialector from the driver
+	dialector := driver.GetDialector(cfg)
+
+	// Open database connection
+	db, err := gorm.Open(dialector, &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
 	if err != nil {
@@ -27,7 +33,16 @@ func Connect(cfg config.DatabaseConfig) error {
 	}
 
 	DB = db
-	log.Printf("Connected to MySQL database: %s", cfg.Name)
+	
+	// Log connection info based on driver type
+	if driver.RequiresServer() {
+		log.Printf("Connected to %s database: %s@%s:%d/%s", 
+			driver.GetDriverName(), cfg.User, cfg.Host, cfg.Port, cfg.Name)
+	} else {
+		log.Printf("Connected to %s database: %s", 
+			driver.GetDriverName(), cfg.Connection.File)
+	}
+	
 	return nil
 }
 

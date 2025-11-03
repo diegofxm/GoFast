@@ -9,36 +9,167 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"github.com/diegofxm/gofast/internal/config"
+	"github.com/diegofxm/gofast/internal/models"
 )
 
-// MigrationRecord tracks applied migrations
-type MigrationRecord struct {
-	ID          string    `gorm:"primaryKey;type:char(36)" json:"id"`
-	Version     string    `gorm:"not null" json:"version"`
-	Description string    `gorm:"not null" json:"description"`
-	Schema      string    `gorm:"type:text" json:"schema"` // JSON of the schema at this version
-	AppliedAt   time.Time `json:"applied_at"`
+
+
+// createMigrationsTable creates the migrations table using database-agnostic approach
+func createMigrationsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
+	// Check if table already exists
+	if db.Migrator().HasTable("_migrations") {
+		return nil // Table already exists
+	}
+	
+	// Get driver for database-specific SQL
+	driver, err := GetDriver(cfg)
+	if err != nil {
+		return err
+	}
+	
+	var createSQL string
+	if driver.GetDriverName() == "postgres" {
+		createSQL = `
+		CREATE TABLE _migrations (
+			id VARCHAR(36) PRIMARY KEY,
+			version VARCHAR(255) NOT NULL,
+			description VARCHAR(255) NOT NULL,
+			schema TEXT,
+			applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		)`
+	} else {
+		// MySQL
+		createSQL = `
+		CREATE TABLE _migrations (
+			id VARCHAR(36) PRIMARY KEY,
+			version VARCHAR(255) NOT NULL,
+			description VARCHAR(255) NOT NULL,` +
+			" `schema` TEXT," + `
+			applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+		)`
+	}
+	
+	return db.Exec(createSQL).Error
 }
 
-// TableName returns the table name for MigrationRecord
-func (MigrationRecord) TableName() string {
-	return "_migrations"
+// createSuperUsersTable creates the superusers table using database-agnostic approach
+func createSuperUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
+	// Check if table already exists
+	if db.Migrator().HasTable("_superusers") {
+		return nil // Table already exists
+	}
+	
+	// Get driver for database-specific SQL
+	driver, err := GetDriver(cfg)
+	if err != nil {
+		return err
+	}
+	
+	var createSQL string
+	if driver.GetDriverName() == "postgres" {
+		createSQL = `
+		CREATE TABLE _superusers (
+			id VARCHAR(36) PRIMARY KEY,
+			email VARCHAR(255) UNIQUE NOT NULL,
+			password_hash VARCHAR(255) NOT NULL,
+			role VARCHAR(50) DEFAULT 'admin',
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		)`
+	} else {
+		// MySQL
+		createSQL = `
+		CREATE TABLE _superusers (
+			id VARCHAR(36) PRIMARY KEY,
+			email VARCHAR(255) UNIQUE NOT NULL,
+			password_hash VARCHAR(255) NOT NULL,
+			role VARCHAR(50) DEFAULT 'admin',
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+		)`
+	}
+	
+	return db.Exec(createSQL).Error
+}
+
+// createUsersTable creates the users table using database-agnostic approach
+func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
+	// Check if table already exists
+	if db.Migrator().HasTable("users") {
+		return nil // Table already exists
+	}
+	
+	// Get driver for database-specific SQL
+	driver, err := GetDriver(cfg)
+	if err != nil {
+		return err
+	}
+	
+	var createSQL string
+	if driver.GetDriverName() == "postgres" {
+		createSQL = `
+		CREATE TABLE users (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			email VARCHAR(255) UNIQUE NOT NULL,
+			password VARCHAR(255) NOT NULL,
+			name VARCHAR(255),
+			avatar VARCHAR(255),
+			verified BOOLEAN DEFAULT FALSE,
+			email_verified BOOLEAN DEFAULT FALSE,
+			verification_token VARCHAR(255),
+			reset_token VARCHAR(255),
+			role VARCHAR(50) DEFAULT 'user',
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+		)`
+	} else {
+		// MySQL
+		createSQL = `
+		CREATE TABLE users (
+			id VARCHAR(36) PRIMARY KEY,
+			email VARCHAR(255) UNIQUE NOT NULL,
+			password VARCHAR(255) NOT NULL,
+			name VARCHAR(255),
+			avatar VARCHAR(255),
+			verified BOOLEAN DEFAULT FALSE,
+			email_verified BOOLEAN DEFAULT FALSE,
+			verification_token VARCHAR(255),
+			reset_token VARCHAR(255),
+			role VARCHAR(50) DEFAULT 'user',
+			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+		)`
+	}
+	
+	return db.Exec(createSQL).Error
 }
 
 // SmartMigrate performs intelligent migrations preserving data
-func SmartMigrate(collections []config.Collection) error {
+func SmartMigrate(collections []config.Collection, cfg config.DatabaseConfig) error {
 	db := GetDB()
 
-	// Create migrations table if not exists
-	if err := db.AutoMigrate(&MigrationRecord{}); err != nil {
+	// Create migrations table using raw SQL to avoid PostgreSQL issues
+	if err := createMigrationsTable(db, cfg); err != nil {
 		return fmt.Errorf("failed to create migrations table: %w", err)
 	}
+	
+	// Create superusers table using raw SQL to avoid circular imports
+	if err := createSuperUsersTable(db, cfg); err != nil {
+		return fmt.Errorf("failed to create superusers table: %w", err)
+	}
+	
+	// Create users table using raw SQL to avoid PostgreSQL issues
+	if err := createUsersTable(db, cfg); err != nil {
+		return fmt.Errorf("failed to create users table: %w", err)
+	}
+	
+	log.Println("System tables created/updated")
 
 	// Get current schema version
 	currentSchema := generateSchemaHash(collections)
 	
 	// Check if this schema is already applied
-	var existingMigration MigrationRecord
+	var existingMigration models.MigrationRecord
 	result := db.Where("version = ?", currentSchema).First(&existingMigration)
 	if result.Error == nil {
 		log.Println("Schema is up to date")
@@ -47,9 +178,10 @@ func SmartMigrate(collections []config.Collection) error {
 
 	log.Println("Applying smart migrations...")
 
-	// Process each collection
+	// Collections are already sorted by LoadCollections() in numerical order
+	// Process each collection in migration order
 	for _, collection := range collections {
-		if err := migrateCollection(db, collection); err != nil {
+		if err := migrateCollection(db, collection, cfg); err != nil {
 			return fmt.Errorf("failed to migrate collection %s: %w", collection.Name, err)
 		}
 		log.Printf("Collection migrated: %s", collection.Name)
@@ -57,7 +189,7 @@ func SmartMigrate(collections []config.Collection) error {
 
 	// Record this migration
 	schemaJSON, _ := json.Marshal(collections)
-	migration := MigrationRecord{
+	migration := models.MigrationRecord{
 		ID:          uuid.New().String(),
 		Version:     currentSchema,
 		Description: fmt.Sprintf("Schema update with %d collections", len(collections)),
@@ -74,39 +206,47 @@ func SmartMigrate(collections []config.Collection) error {
 }
 
 // migrateCollection migrates a single collection preserving data
-func migrateCollection(db *gorm.DB, collection config.Collection) error {
+func migrateCollection(db *gorm.DB, collection config.Collection, cfg config.DatabaseConfig) error {
 	tableName := collection.Name
+	log.Printf("Migrating collection: %s", tableName)
 
 	// Check if table exists
+	log.Printf("Checking if table exists: %s", tableName)
 	exists, err := TableExists(db, tableName)
 	if err != nil {
+		log.Printf("TableExists failed for %s: %v", tableName, err)
 		return err
 	}
+	log.Printf("Table %s exists: %v", tableName, exists)
 
 	if !exists {
 		// Create new table with all constraints
-		return CreateTable(db, collection)
+		return CreateTable(db, collection, cfg)
 	} else {
 		// Update existing table preserving data
-		return updateExistingTable(db, collection)
+		return updateExistingTable(db, collection, cfg)
 	}
 }
 
 // updateExistingTable updates existing table preserving data
-func updateExistingTable(db *gorm.DB, collection config.Collection) error {
+func updateExistingTable(db *gorm.DB, collection config.Collection, cfg config.DatabaseConfig) error {
 	tableName := collection.Name
+	log.Printf("Updating existing table: %s", tableName)
 
 	// Get existing columns
+	log.Printf("Getting existing columns for table: %s", tableName)
 	existingColumns, err := GetTableColumns(db, tableName)
 	if err != nil {
+		log.Printf("GetTableColumns failed for %s: %v", tableName, err)
 		return err
 	}
+	log.Printf("Found %d existing columns in table %s", len(existingColumns), tableName)
 
 	// Process each field in the new schema
 	for _, field := range collection.Fields {
 		if _, exists := existingColumns[field.Name]; !exists {
 			// Add new column
-			if err := AddColumn(db, tableName, field); err != nil {
+			if err := AddColumn(db, tableName, field, cfg); err != nil {
 				return fmt.Errorf("failed to add column %s: %w", field.Name, err)
 			}
 			log.Printf("Added column: %s.%s", tableName, field.Name)
@@ -122,7 +262,8 @@ func updateExistingTable(db *gorm.DB, collection config.Collection) error {
 		} else {
 			// Column exists, check if type needs updating
 			existing := existingColumns[field.Name]
-			newType := getSQLType(field.Type)
+			driver, _ := GetDriver(cfg)
+			newType := driver.GetSQLType(field.Type)
 			
 			// Log type changes but don't auto-change to prevent data loss
 			if existing.Type != newType {
@@ -138,7 +279,6 @@ func updateExistingTable(db *gorm.DB, collection config.Collection) error {
 	return nil
 }
 
-
 // generateSchemaHash generates a hash for the current schema
 func generateSchemaHash(collections []config.Collection) string {
 	data, _ := json.Marshal(collections)
@@ -146,9 +286,9 @@ func generateSchemaHash(collections []config.Collection) string {
 }
 
 // GetMigrationHistory returns the migration history
-func GetMigrationHistory() ([]MigrationRecord, error) {
+func GetMigrationHistory() ([]models.MigrationRecord, error) {
 	db := GetDB()
-	var migrations []MigrationRecord
+	var migrations []models.MigrationRecord
 	
 	err := db.Order("applied_at DESC").Find(&migrations).Error
 	return migrations, err

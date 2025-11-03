@@ -1,61 +1,63 @@
 # GoFast
 
-Dynamic and powerful Go backend framework, built with a database-agnostic core.
+Dynamic and powerful Go backend framework with database-agnostic migrations.
 
 GoFast includes:
-- **Dynamic REST API** generation from JSON configuration
-- **MySQL database** with smart migrations and foreign key support  
+- **Dynamic REST API** generation from numbered migration files
+- **MySQL & PostgreSQL** support with smart migrations and foreign key support  
 - **Built-in authentication** with JWT tokens and superuser management
 - **Interactive API documentation** with Swagger UI
 - **Single binary deployment** - no dependencies required
 
-## Overview
-
-### Use as standalone app
-Download the prebuilt executable and run `./gofast serve` in your project directory.
-
-### Use as a Go framework
-GoFast is distributed as a regular Go library package which allows you to build custom business logic while maintaining a single portable executable.
-
 ## Quick Start
-
-**Install Go 1.21+** (if you haven't already)
 
 **Build from source:**
 ```bash
 go build -o gofast.exe cmd/gofast/main.go
 ```
 
-**Create configuration** (`collections.json`):
-```json
-{
-  "database": {
-    "host": "localhost", "port": 3306, "name": "gofast_db",
-    "user": "root", "password": ""
-  },
-  "auth": {
-    "superuser": {"email": "admin@gofast.dev", "password": "admin123"},
-    "jwt_secret": "your-secret-key"
-  },
-  "collections": [
-    {
-      "name": "users",
-      "fields": [
-        {"name": "id", "type": "uuid", "primary": true},
-        {"name": "email", "type": "string", "required": true, "unique": true},
-        {"name": "name", "type": "string"}
-      ]
-    }
-  ]
-}
-```
-
-**Start the server:**
+**Start the server (interactive setup):**
 ```bash
 ./gofast serve
 ```
 
+GoFast will guide you through database and authentication setup, then create:
+```
+data/
+├── config.json                    # System configuration
+└── migrations/
+    └── 0001_products_table.json   # Example user collection
+```
+
 Visit http://localhost:3000/docs/ for interactive API documentation.
+
+## Creating Migrations
+
+**⚠️ IMPORTANT:** Always use numbered migration files to avoid conflicts.
+
+**Create new migration:**
+```bash
+# Next available number (e.g., if 0001 exists, create 0002)
+data/migrations/0002_products_table.json
+```
+
+**Migration file format:**
+```json
+{
+  "name": "products",
+  "fields": [
+    {"name": "id", "type": "uuid", "primary": true},
+    {"name": "name", "type": "string", "required": true},
+    {"name": "price", "type": "decimal"},
+    {"name": "category_id", "type": "uuid", "relation": "categories.id"}
+  ]
+}
+```
+
+**Migration order matters:**
+- `0001_categories_table.json` (no dependencies)
+- `0002_products_table.json` (depends on categories)
+- `0003_orders_table.json` (depends on products)
 
 ## Commands
 
@@ -69,7 +71,17 @@ Visit http://localhost:3000/docs/ for interactive API documentation.
 
 **Supported types:** `uuid`, `string`, `text`, `int`, `bigint`, `float`, `decimal`, `bool`, `timestamp`, `date`, `json`
 
-**Relations:** Use `"relation": "table.field"` to create foreign key relationships.
+**Relations:** Use `"relation": "table.column"` format (e.g., `"categories.id"`) to create foreign key relationships.
+
+**Field attributes:**
+- `"primary": true` - Primary key
+- `"required": true` - NOT NULL constraint  
+- `"unique": true` - UNIQUE constraint
+
+## Database Support
+
+- **MySQL** - Production ready
+- **PostgreSQL** - Full support with automatic fallbacks
 
 ## Contributing
 

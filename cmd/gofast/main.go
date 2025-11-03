@@ -1,12 +1,11 @@
 package main
 
 import (
-	"bufio"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"os"
-	"strings"
 
 	"github.com/diegofxm/gofast/internal/api"
 	"github.com/diegofxm/gofast/internal/auth"
@@ -83,20 +82,15 @@ func serve(configFile, port string) {
 		log.Fatal("Database connection failed:", err)
 	}
 
-	// Create superuser table
-	if err := auth.CreateSuperUserTable(); err != nil {
-		log.Fatal("Failed to create superuser table:", err)
+	// Smart migrate collections (creates system tables and collections)
+	fmt.Println("Running smart migrations...")
+	if err := database.SmartMigrate(cfg.Collections, cfg.Database); err != nil {
+		log.Fatal("Smart migration failed:", err)
 	}
 
 	// Check if superuser exists, if not, create interactively
-	if err := setupSuperUserIfNeeded(cfg); err != nil {
+	if err := auth.EnsureSuperUser(cfg.Auth); err != nil {
 		log.Fatal("Failed to setup superuser:", err)
-	}
-
-	// Smart migrate collections (preserves data)
-	fmt.Println("Running smart migrations...")
-	if err := database.SmartMigrate(cfg.Collections); err != nil {
-		log.Fatal("Smart migration failed:", err)
 	}
 
 	// Start API server
@@ -119,7 +113,7 @@ func migrate(configFile string) {
 		log.Fatal("Database connection failed:", err)
 	}
 
-	if err := database.SmartMigrate(cfg.Collections); err != nil {
+	if err := database.SmartMigrate(cfg.Collections, cfg.Database); err != nil {
 		log.Fatal("Smart migration failed:", err)
 	}
 
@@ -137,70 +131,70 @@ func validate(configFile string) {
 	fmt.Println("Configuration is valid!")
 }
 
-func setupSuperUserIfNeeded(cfg *config.Config) error {
-	db := database.GetDB()
-	
-	// Check if any superuser exists
-	var count int64
-	db.Raw("SELECT COUNT(*) FROM _superusers").Scan(&count)
-
-	if count == 0 {
-		fmt.Println()
-		fmt.Println("No superuser found. Let's create one:")
-		fmt.Println()
-
-		// Get user input
-		reader := bufio.NewReader(os.Stdin)
-
-		fmt.Print("Enter superuser email (admin@gofast.dev): ")
-		email, _ := reader.ReadString('\n')
-		email = strings.TrimSpace(email)
-		if email == "" {
-			email = "admin@gofast.dev"
-		}
-
-		fmt.Print("Enter superuser password (admin123): ")
-		password, _ := reader.ReadString('\n')
-		password = strings.TrimSpace(password)
-		if password == "" {
-			password = "admin123"
-		}
-
-		// Update config with new credentials
-		cfg.Auth.SuperUser.Email = email
-		cfg.Auth.SuperUser.Password = password
-
-		// Create superuser
-		if err := auth.EnsureSuperUser(cfg.Auth); err != nil {
-			return err
-		}
-
-		fmt.Println()
-		fmt.Printf("Superuser created: %s\n", email)
-		fmt.Println()
+func loadOrCreateConfig(configFile string) (*config.Config, error) {
+	// Try to load from new structure (data/config.json + data/migrations/)
+	cfg, err := config.LoadCompleteConfig()
+	if err == nil {
+		fmt.Println("Configuration loaded from data directory")
+		return cfg, nil
 	}
-
-	return nil
+	
+	// Check if legacy collections.json exists
+	if _, legacyErr := os.Stat(configFile); legacyErr == nil {
+		fmt.Println("Found legacy configuration - migrating to new structure...")
+		return migrateLegacyConfig(configFile)
+	}
+	
+	// No configuration found, run interactive setup
+	fmt.Println("No configuration found. Running interactive setup...")
+	interactiveCfg, err := config.InteractiveSetup()
+	if err != nil {
+		return nil, fmt.Errorf("interactive setup failed: %w", err)
+	}
+	
+	fmt.Println("Starting server with new configuration...")
+	fmt.Println()
+	
+	return &interactiveCfg, nil
 }
 
-func loadOrCreateConfig(configFile string) (*config.Config, error) {
-	// Try to load existing config
-	cfg, err := config.LoadConfig(configFile)
+// migrateLegacyConfig migrates old collections.json to new structure
+func migrateLegacyConfig(configFile string) (*config.Config, error) {
+	// Load legacy config
+	legacyCfg, err := config.LoadConfig(configFile)
 	if err != nil {
-		// If file doesn't exist, create default config
-		if os.IsNotExist(err) {
-			fmt.Printf("Creating default configuration: %s\n", configFile)
-			if err := config.CreateDefaultConfig(configFile); err != nil {
-				return nil, err
-			}
-			fmt.Println("Default configuration created!")
-			fmt.Printf("Edit %s and restart the server\n", configFile)
-			
-			// Load the newly created config
-			return config.LoadConfig(configFile)
-		}
-		return nil, err
+		return nil, fmt.Errorf("failed to load legacy config: %w", err)
 	}
-
-	return cfg, nil
+	
+	// Save system config
+	systemConfig := config.SystemConfig{
+		Database: legacyCfg.Database,
+		Auth:     legacyCfg.Auth,
+	}
+	if err := config.SaveSystemConfig(systemConfig); err != nil {
+		return nil, fmt.Errorf("failed to save system config: %w", err)
+	}
+	
+	// Save collections as migrations (numbered)
+	migrationsDir := "data/migrations"
+	if err := os.MkdirAll(migrationsDir, 0755); err != nil {
+		return nil, fmt.Errorf("failed to create migrations directory: %w", err)
+	}
+	
+	for i, collection := range legacyCfg.Collections {
+		filename := fmt.Sprintf("data/migrations/%04d_%s_table.json", i+1, collection.Name)
+		data, err := json.MarshalIndent(collection, "", "  ")
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal collection %s: %w", collection.Name, err)
+		}
+		
+		if err := os.WriteFile(filename, data, 0644); err != nil {
+			return nil, fmt.Errorf("failed to save migration %s: %w", collection.Name, err)
+		}
+	}
+	
+	fmt.Printf("Configuration migrated to data structure\n")
+	fmt.Printf("Legacy file %s can be safely deleted\n", configFile)
+	
+	return legacyCfg, nil
 }
