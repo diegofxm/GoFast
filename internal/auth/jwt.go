@@ -7,28 +7,13 @@ import (
 	"github.com/diegofxm/gofast/internal/models"
 )
 
-// GenerateUserJWT generates JWT for regular user
-func GenerateUserJWT(user *models.User, secret string) (string, error) {
+// GenerateJWT generates JWT for any user (unified function)
+func GenerateJWT(user *models.User, secret string) (string, error) {
 	claims := jwt.MapClaims{
-		"user_id":   user.ID,
-		"email":     user.Email,
-		"role":      user.Role,
-		"user_type": "user",
-		"exp":       time.Now().Add(24 * time.Hour).Unix(),
-	}
-
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	return token.SignedString([]byte(secret))
-}
-
-// GenerateSuperUserJWT generates JWT for superuser
-func GenerateSuperUserJWT(user *models.SuperUser, secret string) (string, error) {
-	claims := jwt.MapClaims{
-		"user_id":   user.ID,
-		"email":     user.Email,
-		"role":      user.Role,
-		"user_type": "superuser",
-		"exp":       time.Now().Add(24 * time.Hour).Unix(),
+		"user_id": user.ID,
+		"email":   user.Email,
+		"role":    user.Role, // user, admin, superuser
+		"exp":     time.Now().Add(24 * time.Hour).Unix(),
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

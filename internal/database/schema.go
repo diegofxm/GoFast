@@ -52,16 +52,22 @@ func createTableWithGORM(db *gorm.DB, collection config.Collection, cfg config.D
 	// Add default timestamps if not present (database-specific)
 	driver, _ := GetDriver(cfg)
 	if !hasField(collection.Fields, "created_at") {
-		if driver.GetDriverName() == "postgres" {
+		switch driver.GetDriverName() {
+		case "postgres":
 			columns = append(columns, "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
-		} else {
+		case "sqlite":
+			columns = append(columns, "created_at DATETIME DEFAULT CURRENT_TIMESTAMP")
+		default: // MySQL
 			columns = append(columns, "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
 		}
 	}
 	if !hasField(collection.Fields, "updated_at") {
-		if driver.GetDriverName() == "postgres" {
+		switch driver.GetDriverName() {
+		case "postgres":
 			columns = append(columns, "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
-		} else {
+		case "sqlite":
+			columns = append(columns, "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP")
+		default: // MySQL
 			columns = append(columns, "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
 		}
 	}
@@ -124,9 +130,10 @@ func buildColumnDefinition(field config.Field, cfg config.DatabaseConfig) string
 		if field.Name == "created_at" {
 			parts = append(parts, "DEFAULT CURRENT_TIMESTAMP")
 		} else if field.Name == "updated_at" {
-			if driver.GetDriverName() == "postgres" {
+			switch driver.GetDriverName() {
+			case "postgres", "sqlite":
 				parts = append(parts, "DEFAULT CURRENT_TIMESTAMP")
-			} else {
+			default: // MySQL
 				parts = append(parts, "DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
 			}
 		}
@@ -326,17 +333,23 @@ func createTableWithRawSQL(db *gorm.DB, collection config.Collection, cfg config
 	}
 	
 	if !hasCreatedAt {
-		if driver.GetDriverName() == "postgres" {
+		switch driver.GetDriverName() {
+		case "postgres":
 			columns = append(columns, "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
-		} else {
+		case "sqlite":
+			columns = append(columns, "created_at DATETIME DEFAULT CURRENT_TIMESTAMP")
+		default: // MySQL
 			columns = append(columns, "created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
 		}
 	}
 	
 	if !hasUpdatedAt {
-		if driver.GetDriverName() == "postgres" {
+		switch driver.GetDriverName() {
+		case "postgres":
 			columns = append(columns, "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP")
-		} else {
+		case "sqlite":
+			columns = append(columns, "updated_at DATETIME DEFAULT CURRENT_TIMESTAMP")
+		default: // MySQL
 			columns = append(columns, "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP")
 		}
 	}

@@ -64,7 +64,6 @@ func (s *Server) generateSwaggerDoc() fiber.Map {
 		},
 	}
 
-
 	// Generate endpoints for each collection
 	for _, collection := range s.config.Collections {
 		collectionName := collection.Name
@@ -182,7 +181,7 @@ func (s *Server) generateSwaggerDoc() fiber.Map {
 		"info": fiber.Map{
 			"title":       "GoFast API",
 			"description": "Dynamic and powerful Go backend framework, built with a database-agnostic core.",
-			"version":     "0.1.0",
+			"version":     "0.1.1",
 			"contact": fiber.Map{
 				"name": "GoFast",
 				"url":  "https://github.com/diegofxm/gofast",

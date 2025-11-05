@@ -18,7 +18,14 @@ func CreateListHandler(collection config.Collection) fiber.Handler {
 		db := database.GetDB()
 		
 		var results []map[string]interface{}
-		query := fmt.Sprintf("SELECT * FROM %s ORDER BY created_at DESC", collection.Name)
+		var query string
+		
+		// Special handling for users collection - hide superusers from public API
+		if collection.Name == "users" {
+			query = fmt.Sprintf("SELECT * FROM %s WHERE role != 'superuser' ORDER BY created_at DESC", collection.Name)
+		} else {
+			query = fmt.Sprintf("SELECT * FROM %s ORDER BY created_at DESC", collection.Name)
+		}
 		
 		rows, err := db.Raw(query).Rows()
 		if err != nil {
@@ -146,7 +153,14 @@ func CreateGetHandler(collection config.Collection) fiber.Handler {
 
 		// Use dynamic query to get all columns
 		var result map[string]interface{}
-		query := fmt.Sprintf("SELECT * FROM %s WHERE id = ?", collection.Name)
+		var query string
+		
+		// Special handling for users collection - hide superusers from public API
+		if collection.Name == "users" {
+			query = fmt.Sprintf("SELECT * FROM %s WHERE id = ? AND role != 'superuser'", collection.Name)
+		} else {
+			query = fmt.Sprintf("SELECT * FROM %s WHERE id = ?", collection.Name)
+		}
 		
 		rows, err := db.Raw(query, id).Rows()
 		if err != nil {
@@ -231,8 +245,15 @@ func CreateUpdateHandler(collection config.Collection) fiber.Handler {
 
 		values = append(values, id) // Add ID for WHERE clause
 
-		query := fmt.Sprintf("UPDATE %s SET %s WHERE id = ?",
-			collection.Name, strings.Join(setParts, ", "))
+		var query string
+		// Special handling for users collection - prevent updating superusers via public API
+		if collection.Name == "users" {
+			query = fmt.Sprintf("UPDATE %s SET %s WHERE id = ? AND role != 'superuser'",
+				collection.Name, strings.Join(setParts, ", "))
+		} else {
+			query = fmt.Sprintf("UPDATE %s SET %s WHERE id = ?",
+				collection.Name, strings.Join(setParts, ", "))
+		}
 
 		result := db.Exec(query, values...)
 		if result.Error != nil {
@@ -257,7 +278,13 @@ func CreateDeleteHandler(collection config.Collection) fiber.Handler {
 		db := database.GetDB()
 		id := c.Params("id")
 
-		query := fmt.Sprintf("DELETE FROM %s WHERE id = ?", collection.Name)
+		var query string
+		// Special handling for users collection - prevent deleting superusers via public API
+		if collection.Name == "users" {
+			query = fmt.Sprintf("DELETE FROM %s WHERE id = ? AND role != 'superuser'", collection.Name)
+		} else {
+			query = fmt.Sprintf("DELETE FROM %s WHERE id = ?", collection.Name)
+		}
 		result := db.Exec(query, id)
 
 		if result.Error != nil {

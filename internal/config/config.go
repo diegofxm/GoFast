@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -16,6 +18,7 @@ type Config struct {
 	Database    DatabaseConfig `json:"database"`
 	Auth        AuthConfig     `json:"auth"`
 	Collections []Collection   `json:"-"` // Collections are loaded separately
+	ServerPort  string         `json:"-"` // Server port from environment
 }
 
 // SystemConfig represents the core system configuration (DB + Auth)
@@ -68,20 +71,6 @@ type Field struct {
 	Relation string `json:"relation,omitempty"` // e.g., "users.id"
 }
 
-// LoadConfig loads configuration from JSON file
-func LoadConfig(filename string) (*Config, error) {
-	data, err := os.ReadFile(filename)
-	if err != nil {
-		return nil, err
-	}
-
-	var config Config
-	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, err
-	}
-
-	return &config, nil
-}
 
 
 // SaveSystemConfig saves system configuration to data/config.json
@@ -114,9 +103,9 @@ func LoadSystemConfig() (*SystemConfig, error) {
 }
 
 
-// LoadCollections loads all collections from data/migrations/ in numerical order
+// LoadCollections loads all collections from storage/migrations/ in numerical order
 func LoadCollections() ([]Collection, error) {
-	migrationsDir := "data/migrations"
+	migrationsDir := "storage/migrations"
 	
 	// Create migrations directory if it doesn't exist
 	if err := os.MkdirAll(migrationsDir, 0755); err != nil {
@@ -174,29 +163,6 @@ func ensureBasicMigrations(migrationsDir string) error {
 	return nil
 }
 
-// LoadCompleteConfig loads system config and all collections
-func LoadCompleteConfig() (*Config, error) {
-	// Load system configuration
-	systemConfig, err := LoadSystemConfig()
-	if err != nil {
-		return nil, err
-	}
-	
-	// Load all collections
-	collections, err := LoadCollections()
-	if err != nil {
-		return nil, err
-	}
-	
-	// Combine into complete config
-	config := &Config{
-		Database:    systemConfig.Database,
-		Auth:        systemConfig.Auth,
-		Collections: collections,
-	}
-	
-	return config, nil
-}
 
 // InteractiveSetup guides the user through initial configuration
 func InteractiveSetup() (Config, error) {
@@ -229,7 +195,7 @@ func InteractiveSetup() (Config, error) {
 	}
 
 	// Create migrations directory for future user collections
-	migrationsDir := "data/migrations"
+	migrationsDir := "storage/migrations"
 	if err := os.MkdirAll(migrationsDir, 0755); err != nil {
 		return Config{}, fmt.Errorf("failed to create migrations directory: %w", err)
 	}
@@ -402,5 +368,234 @@ func generateJWTSecret() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(bytes), nil
+}
+
+// ===== ENVIRONMENT CONFIGURATION =====
+
+// EnvConfig holds environment-based configuration
+type EnvConfig struct {
+	// Database configuration
+	DBDriver   string
+	DBHost     string
+	DBPort     int
+	DBName     string
+	DBUser     string
+	DBPassword string
+
+	// JWT secrets
+	JWTSecret string
+
+	// Initial superuser (only for setup)
+	SuperUserEmail    string
+	SuperUserPassword string
+
+	// Server config
+	ServerPort string
+	Debug      bool
+}
+
+// loadEnvFile loads environment variables from .env file
+func loadEnvFile() error {
+	file, err := os.Open(".env")
+	if err != nil {
+		return err // .env file doesn't exist
+	}
+	defer file.Close()
+
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue // Skip empty lines and comments
+		}
+
+		parts := strings.SplitN(line, "=", 2)
+		if len(parts) == 2 {
+			key := strings.TrimSpace(parts[0])
+			value := strings.TrimSpace(parts[1])
+			os.Setenv(key, value)
+		}
+	}
+
+	return scanner.Err()
+}
+
+// LoadConfig loads configuration from environment variables
+func LoadConfig() (*Config, error) {
+	// Load .env file first
+	if err := loadEnvFile(); err != nil {
+		return nil, fmt.Errorf("failed to load .env file: %w", err)
+	}
+
+	config := &EnvConfig{
+		// Database
+		DBDriver:   getEnv("DB_DRIVER", "sqlite"),
+		DBHost:     getEnv("DB_HOST", ""),
+		DBPort:     getEnvInt("DB_PORT", 0),
+		DBName:     getEnv("DB_NAME", "data/gofast.db"),
+		DBUser:     getEnv("DB_USER", ""),
+		DBPassword: getEnv("DB_PASSWORD", ""),
+
+		// JWT
+		JWTSecret: getEnv("JWT_SECRET", ""),
+
+		// Superuser
+		SuperUserEmail:    getEnv("SUPERUSER_EMAIL", "admin@gofast.local"),
+		SuperUserPassword: getEnv("SUPERUSER_PASSWORD", ""),
+
+		// Server
+		ServerPort: getEnv("SERVER_PORT", "3000"),
+		Debug:      getEnvBool("DEBUG", false),
+	}
+
+	// Note: DB_PASSWORD can be empty for local development
+
+	if config.JWTSecret == "" {
+		// Generate a secure JWT secret if not provided
+		config.JWTSecret = generateSecureSecret()
+		fmt.Println("[WARN] JWT_SECRET not set, generated temporary secret")
+		fmt.Println("[INFO] Set JWT_SECRET environment variable for production")
+	}
+
+	if config.SuperUserPassword == "" {
+		return nil, fmt.Errorf("SUPERUSER_PASSWORD environment variable is required for initial setup")
+	}
+
+	// Convert to Config and return
+	return config.ConvertToConfig(), nil
+}
+
+// ConvertToConfig converts EnvConfig to Config for compatibility
+func (env *EnvConfig) ConvertToConfig() *Config {
+	return &Config{
+		Database: DatabaseConfig{
+			Driver:   env.DBDriver,
+			Host:     env.DBHost,
+			Port:     env.DBPort,
+			Name:     env.DBName,
+			User:     env.DBUser,
+			Password: env.DBPassword,
+		},
+		Auth: AuthConfig{
+			SuperUser: SuperUser{
+				Email:    env.SuperUserEmail,
+				Password: env.SuperUserPassword,
+			},
+			JWTSecret: env.JWTSecret,
+		},
+		Collections: []Collection{}, // Will be loaded from migrations
+		ServerPort:  env.ServerPort,
+	}
+}
+
+// LoadCollectionsFromMigrations loads collections from storage/migrations/ directory
+func LoadCollectionsFromMigrations() ([]Collection, error) {
+	migrationsDir := "storage/migrations"
+	
+	// Check if migrations directory exists
+	if _, err := os.Stat(migrationsDir); os.IsNotExist(err) {
+		// Return empty collections if no migrations directory
+		return []Collection{}, nil
+	}
+
+	files, err := filepath.Glob(filepath.Join(migrationsDir, "*.json"))
+	if err != nil {
+		return nil, err
+	}
+
+	var collections []Collection
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			continue // Skip invalid files
+		}
+
+		var collection Collection
+		if err := json.Unmarshal(data, &collection); err != nil {
+			continue // Skip invalid JSON
+		}
+
+		collections = append(collections, collection)
+	}
+
+	return collections, nil
+}
+
+// LoadCompleteConfig loads complete configuration from environment and migrations
+func LoadCompleteConfig() (*Config, error) {
+	// Load configuration from environment
+	config, err := LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+
+	// Load collections from migrations
+	collections, err := LoadCollectionsFromMigrations()
+	if err != nil {
+		return nil, err
+	}
+
+	// Add system users collection for CRUD endpoints
+	usersCollection := Collection{
+		Name: "users",
+		Fields: []Field{
+			{Name: "id", Type: "uuid", Primary: true, Required: true},
+			{Name: "email", Type: "string", Required: true, Unique: true},
+			{Name: "password", Type: "string", Required: true},
+			{Name: "name", Type: "string"},
+			{Name: "avatar", Type: "string"},
+			{Name: "verified", Type: "bool"},
+			{Name: "email_verified", Type: "bool"},
+			{Name: "verification_token", Type: "string"},
+			{Name: "reset_token", Type: "string"},
+			{Name: "role", Type: "string", Required: true},
+			{Name: "created_at", Type: "timestamp"},
+			{Name: "updated_at", Type: "timestamp"},
+		},
+	}
+
+	// Prepend users collection to make it appear first in Swagger
+	collections = append([]Collection{usersCollection}, collections...)
+	config.Collections = collections
+	return config, nil
+}
+
+// getEnv gets environment variable with fallback
+func getEnv(key, fallback string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return fallback
+}
+
+// getEnvBool gets boolean environment variable
+func getEnvBool(key string, fallback bool) bool {
+	if value := os.Getenv(key); value != "" {
+		if parsed, err := strconv.ParseBool(value); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+// getEnvInt gets integer environment variable
+func getEnvInt(key string, fallback int) int {
+	if value := os.Getenv(key); value != "" {
+		if parsed, err := strconv.Atoi(value); err == nil {
+			return parsed
+		}
+	}
+	return fallback
+}
+
+// generateSecureSecret generates a secure JWT secret
+func generateSecureSecret() string {
+	// Generate 32 random bytes
+	bytes := make([]byte, 32)
+	if _, err := rand.Read(bytes); err != nil {
+		// Fallback if crypto/rand fails
+		return "CHANGE_ME_IN_PRODUCTION_" + fmt.Sprintf("%d", os.Getpid())
+	}
+	return hex.EncodeToString(bytes)
 }
 

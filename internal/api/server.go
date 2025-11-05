@@ -26,7 +26,7 @@ type Server struct {
 // NewServer creates a new API server
 func NewServer(cfg *config.Config) *Server {
 	app := fiber.New(fiber.Config{
-		AppName: "GoFast Dynamic API",
+		AppName: "GoFast Dynamic API v0.1.2",
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
 			if e, ok := err.(*fiber.Error); ok {
@@ -74,10 +74,10 @@ func (s *Server) setupRoutes() {
 			"message":     "GoFast API",
 			"collections": len(s.config.Collections),
 			"endpoints": fiber.Map{
-				"health":     "/health",
-				"login":      "/auth/login",
-				"api":        "/api/v1/",
-				"docs":       "/docs/",
+				"health": "/health",
+				"login":  "/auth/login",
+				"api":    "/api/v1/",
+				"docs":   "/docs/",
 			},
 		})
 	})
@@ -88,6 +88,9 @@ func (s *Server) setupRoutes() {
 
 	// Auth routes
 	s.setupAuthRoutes()
+
+	// Library routes
+	s.setupLibraryRoutes()
 
 	// API routes
 	s.setupAPIRoutes()
@@ -121,7 +124,7 @@ func (s *Server) setupAuthRoutes() {
 		}
 
 		// Generate JWT
-		token, err := auth.GenerateUserJWT(user, s.config.Auth.JWTSecret)
+		token, err := auth.GenerateJWT(user, s.config.Auth.JWTSecret)
 		if err != nil {
 			return c.Status(500).JSON(fiber.Map{"error": "Failed to generate token"})
 		}
@@ -148,39 +151,24 @@ func (s *Server) setupAuthRoutes() {
 			return c.Status(400).JSON(fiber.Map{"error": "Invalid request body"})
 		}
 
-		// Authenticate user (checks both users and superusers)
-		userObj, userType, err := auth.AuthenticateUser(req.Email, req.Password)
+		// Authenticate user (unified model with roles)
+		user, err := auth.AuthenticateUser(req.Email, req.Password)
 		if err != nil {
 			return c.Status(401).JSON(fiber.Map{"error": "Invalid credentials"})
 		}
 
-		var token string
-		var userResponse fiber.Map
-
-		// Generate appropriate JWT based on user type
-		if userType == "user" {
-			user := userObj.(*models.User)
-			token, err = auth.GenerateUserJWT(user, s.config.Auth.JWTSecret)
-			userResponse = fiber.Map{
-				"id":    user.ID,
-				"email": user.Email,
-				"name":  user.Name,
-				"role":  user.Role,
-				"type":  "user",
-			}
-		} else {
-			superuser := userObj.(*models.SuperUser)
-			token, err = auth.GenerateSuperUserJWT(superuser, s.config.Auth.JWTSecret)
-			userResponse = fiber.Map{
-				"id":    superuser.ID,
-				"email": superuser.Email,
-				"role":  superuser.Role,
-				"type":  "superuser",
-			}
-		}
-
+		// Generate JWT for any user role (unified function)
+		token, err := auth.GenerateJWT(user, s.config.Auth.JWTSecret)
 		if err != nil {
 			return c.Status(500).JSON(fiber.Map{"error": "Failed to generate token"})
+		}
+
+		// User response (works for all roles: user, admin, superuser)
+		userResponse := fiber.Map{
+			"id":    user.ID,
+			"email": user.Email,
+			"name":  user.Name,
+			"role":  user.Role,
 		}
 
 		return c.JSON(fiber.Map{
@@ -272,42 +260,25 @@ func (s *Server) setupAuthRoutes() {
 		}
 
 		userID := (*claims)["user_id"].(string)
-		userType := (*claims)["user_type"].(string)
 
-		if userType == "user" {
-			var user models.User
-			db := database.GetDB()
-			if err := db.First(&user, "id = ?", userID).Error; err != nil {
-				return c.Status(404).JSON(fiber.Map{"error": "User not found"})
-			}
-
-			return c.JSON(fiber.Map{
-				"id":             user.ID,
-				"email":          user.Email,
-				"name":           user.Name,
-				"avatar":         user.Avatar,
-				"verified":       user.Verified,
-				"email_verified": user.EmailVerified,
-				"role":           user.Role,
-				"created_at":     user.CreatedAt,
-				"updated_at":     user.UpdatedAt,
-			})
-		} else {
-			var superuser models.SuperUser
-			db := database.GetDB()
-			if err := db.First(&superuser, "id = ?", userID).Error; err != nil {
-				return c.Status(404).JSON(fiber.Map{"error": "Superuser not found"})
-			}
-
-			return c.JSON(fiber.Map{
-				"id":         superuser.ID,
-				"email":      superuser.Email,
-				"role":       superuser.Role,
-				"created_at": superuser.CreatedAt,
-				"updated_at": superuser.UpdatedAt,
-				"type":       "superuser",
-			})
+		// Get user (unified model works for all roles)
+		var user models.User
+		db := database.GetDB()
+		if err := db.First(&user, "id = ?", userID).Error; err != nil {
+			return c.Status(404).JSON(fiber.Map{"error": "User not found"})
 		}
+
+		return c.JSON(fiber.Map{
+			"id":             user.ID,
+			"email":          user.Email,
+			"name":           user.Name,
+			"avatar":         user.Avatar,
+			"verified":       user.Verified,
+			"email_verified": user.EmailVerified,
+			"role":           user.Role,
+			"created_at":     user.CreatedAt,
+			"updated_at":     user.UpdatedAt,
+		})
 	})
 
 	// Update profile endpoint
@@ -473,7 +444,7 @@ func (s *Server) setupAPIRoutes() {
 		for _, collection := range s.config.Collections {
 			// Skip system tables (those starting with _) but allow users
 			if !strings.HasPrefix(collection.Name, "_") || collection.Name == "users" {
-					collectionsInfo = append(collectionsInfo, fiber.Map{
+				collectionsInfo = append(collectionsInfo, fiber.Map{
 					"name":   collection.Name,
 					"fields": len(collection.Fields),
 					"endpoints": fiber.Map{

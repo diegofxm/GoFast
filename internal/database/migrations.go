@@ -28,7 +28,8 @@ func createMigrationsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	}
 	
 	var createSQL string
-	if driver.GetDriverName() == "postgres" {
+	switch driver.GetDriverName() {
+	case "postgres":
 		createSQL = `
 		CREATE TABLE _migrations (
 			id VARCHAR(36) PRIMARY KEY,
@@ -37,8 +38,16 @@ func createMigrationsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 			schema TEXT,
 			applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		)`
-	} else {
-		// MySQL
+	case "sqlite":
+		createSQL = `
+		CREATE TABLE _migrations (
+			id TEXT PRIMARY KEY,
+			version TEXT NOT NULL,
+			description TEXT NOT NULL,
+			schema TEXT,
+			applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`
+	default: // MySQL
 		createSQL = `
 		CREATE TABLE _migrations (
 			id VARCHAR(36) PRIMARY KEY,
@@ -52,10 +61,12 @@ func createMigrationsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	return db.Exec(createSQL).Error
 }
 
-// createSuperUsersTable creates the superusers table using database-agnostic approach
-func createSuperUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
+// createSuperUsersTable function removed - superusers are now unified in _users table
+
+// createAssetsTable creates the _assets table for library system
+func createAssetsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	// Check if table already exists
-	if db.Migrator().HasTable("_superusers") {
+	if db.Migrator().HasTable("_assets") {
 		return nil // Table already exists
 	}
 	
@@ -66,24 +77,52 @@ func createSuperUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	}
 	
 	var createSQL string
-	if driver.GetDriverName() == "postgres" {
+	switch driver.GetDriverName() {
+	case "postgres":
 		createSQL = `
-		CREATE TABLE _superusers (
-			id VARCHAR(36) PRIMARY KEY,
-			email VARCHAR(255) UNIQUE NOT NULL,
-			password_hash VARCHAR(255) NOT NULL,
-			role VARCHAR(50) DEFAULT 'admin',
+		CREATE TABLE _assets (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+			filename VARCHAR(255) NOT NULL,
+			title VARCHAR(255),
+			description TEXT,
+			file_size BIGINT NOT NULL,
+			mime_type VARCHAR(100) NOT NULL,
+			file_path VARCHAR(500) NOT NULL,
+			metadata TEXT,
+			related_to VARCHAR(255),
+			has_thumbnails BOOLEAN DEFAULT FALSE,
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		)`
-	} else {
-		// MySQL
+	case "sqlite":
 		createSQL = `
-		CREATE TABLE _superusers (
+		CREATE TABLE _assets (
+			id TEXT PRIMARY KEY,
+			filename TEXT NOT NULL,
+			title TEXT,
+			description TEXT,
+			file_size INTEGER NOT NULL,
+			mime_type TEXT NOT NULL,
+			file_path TEXT NOT NULL,
+			metadata TEXT,
+			related_to TEXT,
+			has_thumbnails INTEGER DEFAULT 0,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`
+	default: // MySQL
+		createSQL = `
+		CREATE TABLE _assets (
 			id VARCHAR(36) PRIMARY KEY,
-			email VARCHAR(255) UNIQUE NOT NULL,
-			password_hash VARCHAR(255) NOT NULL,
-			role VARCHAR(50) DEFAULT 'admin',
+			filename VARCHAR(255) NOT NULL,
+			title VARCHAR(255),
+			description TEXT,
+			file_size BIGINT NOT NULL,
+			mime_type VARCHAR(100) NOT NULL,
+			file_path VARCHAR(500) NOT NULL,
+			metadata TEXT,
+			related_to VARCHAR(255),
+			has_thumbnails BOOLEAN DEFAULT FALSE,
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		)`
@@ -92,10 +131,10 @@ func createSuperUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	return db.Exec(createSQL).Error
 }
 
-// createUsersTable creates the users table using database-agnostic approach
+// createUsersTable creates the _users table using database-agnostic approach
 func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	// Check if table already exists
-	if db.Migrator().HasTable("users") {
+	if db.Migrator().HasTable("_users") {
 		return nil // Table already exists
 	}
 	
@@ -106,9 +145,10 @@ func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	}
 	
 	var createSQL string
-	if driver.GetDriverName() == "postgres" {
+	switch driver.GetDriverName() {
+	case "postgres":
 		createSQL = `
-		CREATE TABLE users (
+		CREATE TABLE _users (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			email VARCHAR(255) UNIQUE NOT NULL,
 			password VARCHAR(255) NOT NULL,
@@ -122,10 +162,25 @@ func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		)`
-	} else {
-		// MySQL
+	case "sqlite":
 		createSQL = `
-		CREATE TABLE users (
+		CREATE TABLE _users (
+			id TEXT PRIMARY KEY,
+			email TEXT UNIQUE NOT NULL,
+			password TEXT NOT NULL,
+			name TEXT,
+			avatar TEXT,
+			verified INTEGER DEFAULT 0,
+			email_verified INTEGER DEFAULT 0,
+			verification_token TEXT,
+			reset_token TEXT,
+			role TEXT DEFAULT 'user',
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`
+	default: // MySQL
+		createSQL = `
+		CREATE TABLE _users (
 			id VARCHAR(36) PRIMARY KEY,
 			email VARCHAR(255) UNIQUE NOT NULL,
 			password VARCHAR(255) NOT NULL,
@@ -153,14 +208,16 @@ func SmartMigrate(collections []config.Collection, cfg config.DatabaseConfig) er
 		return fmt.Errorf("failed to create migrations table: %w", err)
 	}
 	
-	// Create superusers table using raw SQL to avoid circular imports
-	if err := createSuperUsersTable(db, cfg); err != nil {
-		return fmt.Errorf("failed to create superusers table: %w", err)
-	}
+	// Note: _superusers table is no longer needed - users are unified in _users table
 	
 	// Create users table using raw SQL to avoid PostgreSQL issues
 	if err := createUsersTable(db, cfg); err != nil {
 		return fmt.Errorf("failed to create users table: %w", err)
+	}
+	
+	// Create assets table for library system
+	if err := createAssetsTable(db, cfg); err != nil {
+		return fmt.Errorf("failed to create assets table: %w", err)
 	}
 	
 	log.Println("System tables created/updated")

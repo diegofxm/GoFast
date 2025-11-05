@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
 	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/diegofxm/gofast/internal/database"
 	"github.com/diegofxm/gofast/internal/models"
@@ -56,31 +56,23 @@ func RegisterUser(email, password, name string) (*models.User, error) {
 	return &user, nil
 }
 
-// AuthenticateUser validates user credentials (users + superusers)
-func AuthenticateUser(email, password string) (interface{}, string, error) {
+// AuthenticateUser validates user credentials (unified model with roles)
+func AuthenticateUser(email, password string) (*models.User, error) {
 	db := database.GetDB()
 
-	// Try regular user first
+	// Find user by email (now includes all roles: user, admin, superuser)
 	var user models.User
-	if err := db.Where("email = ?", email).First(&user).Error; err == nil {
-		// Check password
-		if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err == nil {
-			return &user, "user", nil
-		}
+	if err := db.Where("email = ?", email).First(&user).Error; err != nil {
+		return nil, errors.New("invalid credentials")
 	}
 
-	// Try superuser
-	var superuser models.SuperUser
-	if err := db.Where("email = ?", email).First(&superuser).Error; err == nil {
-		// Check password
-		if err := bcrypt.CompareHashAndPassword([]byte(superuser.PasswordHash), []byte(password)); err == nil {
-			return &superuser, "superuser", nil
-		}
+	// Check password
+	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(password)); err != nil {
+		return nil, errors.New("invalid credentials")
 	}
 
-	return nil, "", errors.New("invalid credentials")
+	return &user, nil
 }
-
 
 // generateToken generates a random token for verification/reset
 func generateToken() (string, error) {

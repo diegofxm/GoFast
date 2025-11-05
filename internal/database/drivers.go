@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 	"github.com/diegofxm/gofast/internal/config"
+	_ "modernc.org/sqlite" // Pure Go SQLite driver (no CGO required)
 )
 
 // DatabaseDriver interface for all database drivers
@@ -75,14 +77,47 @@ func (d *PostgreSQLDriver) GetSQLType(fieldType string) string {
 func (d *PostgreSQLDriver) RequiresServer() bool { return true }
 func (d *PostgreSQLDriver) GetDriverName() string { return "postgres" }
 
-// GetDriver factory function
+// SQLiteDriver implementation
+type SQLiteDriver struct{}
+
+func (d *SQLiteDriver) GetDialector(config config.DatabaseConfig) gorm.Dialector {
+	// Use modernc.org/sqlite driver directly (no CGO required)
+	return sqlite.Dialector{
+		DriverName: "sqlite",
+		DSN:        config.Name,
+	}
+}
+
+func (d *SQLiteDriver) GetSQLType(fieldType string) string {
+	switch fieldType {
+	case "uuid": return "TEXT"
+	case "string": return "TEXT"
+	case "text": return "TEXT"
+	case "int": return "INTEGER"
+	case "bigint": return "INTEGER"
+	case "float": return "REAL"
+	case "decimal": return "REAL"
+	case "bool": return "INTEGER"
+	case "timestamp": return "DATETIME"
+	case "date": return "DATE"
+	case "json": return "TEXT"
+	default: return "TEXT"
+	}
+}
+
+func (d *SQLiteDriver) RequiresServer() bool { return false }
+func (d *SQLiteDriver) GetDriverName() string { return "sqlite" }
+
+// GetDriver returns the appropriate database driver
 func GetDriver(cfg config.DatabaseConfig) (DatabaseDriver, error) {
 	switch cfg.Driver {
-	case "mysql", "": // Empty string defaults to MySQL
+	case "sqlite":
+		return &SQLiteDriver{}, nil
+	case "mysql":
 		return &MySQLDriver{}, nil
-	case "postgres", "postgresql":
+	case "postgres":
 		return &PostgreSQLDriver{}, nil
 	default:
-		return &MySQLDriver{}, nil // Default to MySQL
+		return nil, fmt.Errorf("unsupported database driver: %s", cfg.Driver)
 	}
 }
