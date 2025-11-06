@@ -11,21 +11,20 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/diegofxm/gofast/internal/types"
+	"github.com/diegofxm/gofast/internal/validators"
 )
 
 // Config represents the complete GoFast configuration
 type Config struct {
 	Database    DatabaseConfig `json:"database"`
 	Auth        AuthConfig     `json:"auth"`
-	Collections []Collection   `json:"-"` // Collections are loaded separately
+	Collections []types.Collection `json:"-"` // Collections are loaded from types system
 	ServerPort  string         `json:"-"` // Server port from environment
 }
 
-// SystemConfig represents the core system configuration (DB + Auth)
-type SystemConfig struct {
-	Database DatabaseConfig `json:"database"`
-	Auth     AuthConfig     `json:"auth"`
-}
+// Note: SystemConfig removed - configuration now handled via .env files
 
 // DatabaseConfig contains database connection settings
 type DatabaseConfig struct {
@@ -49,62 +48,20 @@ type AuthConfig struct {
 	JWTSecret string    `json:"jwt_secret"`
 }
 
-// SuperUser represents the default admin user
+// SuperUser represents the system administrator (not exposed in API)
 type SuperUser struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
 }
 
-// Collection represents a database table/collection
-type Collection struct {
-	Name   string  `json:"name"`
-	Fields []Field `json:"fields"`
-}
+// Note: types.Collection and Field types moved to internal/types/
+// Use types.types.Collection and types.Field instead
 
-// Field represents a table field/column
-type Field struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Primary  bool   `json:"primary,omitempty"`
-	Unique   bool   `json:"unique,omitempty"`
-	Required bool   `json:"required,omitempty"`
-	Relation string `json:"relation,omitempty"` // e.g., "users.id"
-}
-
-
-
-// SaveSystemConfig saves system configuration to data/config.json
-func SaveSystemConfig(cfg SystemConfig) error {
-	// Ensure data directory exists
-	if err := os.MkdirAll("data", 0755); err != nil {
-		return err
-	}
-	
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile("data/config.json", data, 0644)
-}
-
-// LoadSystemConfig loads system configuration from data/config.json
-func LoadSystemConfig() (*SystemConfig, error) {
-	data, err := os.ReadFile("data/config.json")
-	if err != nil {
-		return nil, err
-	}
-
-	var config SystemConfig
-	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, err
-	}
-
-	return &config, nil
-}
-
+// Note: Configuration is now handled via .env files
+// Legacy config.json functions removed in favor of environment variables
 
 // LoadCollections loads all collections from storage/migrations/ in numerical order
-func LoadCollections() ([]Collection, error) {
+func LoadCollections() ([]types.Collection, error) {
 	migrationsDir := "storage/migrations"
 	
 	// Create migrations directory if it doesn't exist
@@ -131,7 +88,7 @@ func LoadCollections() ([]Collection, error) {
 	}
 	sort.Strings(jsonFiles) // This ensures 0001_*.json comes before 0002_*.json
 	
-	var collections []Collection
+	var collections []types.Collection
 	for _, fileName := range jsonFiles {
 		filePath := fmt.Sprintf("%s/%s", migrationsDir, fileName)
 		data, err := os.ReadFile(filePath)
@@ -139,7 +96,7 @@ func LoadCollections() ([]Collection, error) {
 			return nil, fmt.Errorf("failed to read migration file %s: %w", fileName, err)
 		}
 		
-		var collection Collection
+		var collection types.Collection
 		if err := json.Unmarshal(data, &collection); err != nil {
 			return nil, fmt.Errorf("failed to parse migration file %s: %w", fileName, err)
 		}
@@ -163,7 +120,6 @@ func ensureBasicMigrations(migrationsDir string) error {
 	return nil
 }
 
-
 // InteractiveSetup guides the user through initial configuration
 func InteractiveSetup() (Config, error) {
 	fmt.Println("System configuration not found.")
@@ -184,15 +140,8 @@ func InteractiveSetup() (Config, error) {
 		return Config{}, err
 	}
 
-	// Save system configuration
-	systemConfig := SystemConfig{
-		Database: dbConfig,
-		Auth:     authConfig,
-	}
-	
-	if err := SaveSystemConfig(systemConfig); err != nil {
-		return Config{}, fmt.Errorf("failed to save system config: %w", err)
-	}
+	// Configuration is now handled via .env files
+	// No need to save system config to JSON
 
 	// Create migrations directory for future user collections
 	migrationsDir := "storage/migrations"
@@ -200,17 +149,17 @@ func InteractiveSetup() (Config, error) {
 		return Config{}, fmt.Errorf("failed to create migrations directory: %w", err)
 	}
 	
-	// Note: System tables (users, _superusers, _migrations) are created automatically
+	// Note: System tables (_superusers, media, _migrations) are created automatically
 
 	// Create complete configuration
 	cfg := Config{
 		Database:    dbConfig,
 		Auth:        authConfig,
-		Collections: []Collection{}, // Empty - system tables are not collections
+		Collections: []types.Collection{}, // Empty - system tables are not collections
 	}
 
-	fmt.Println("System configuration saved to data/config.json")
-	fmt.Println("System tables (users, _superusers, _migrations) will be created automatically")
+	fmt.Println("Configuration will be loaded from .env file")
+	fmt.Println("System tables (_superusers, media, _migrations) created automatically")
 
 	return cfg, nil
 }
@@ -235,10 +184,9 @@ func selectDatabase(reader *bufio.Reader) (DatabaseConfig, error) {
 	case "2":
 		return configurePostgreSQL(reader)
 	default:
-		return configureMySQL(reader) // Default to MySQL
+		return configureMySQL(reader)
 	}
 }
-
 
 // configureMySQL configures MySQL database with validation
 func configureMySQL(reader *bufio.Reader) (DatabaseConfig, error) {
@@ -251,19 +199,19 @@ func configureMySQL(reader *bufio.Reader) (DatabaseConfig, error) {
 	}
 
 	// Host validation with fallback
-	cfg.Host = ValidateHost(reader, "Database host (localhost): ", "localhost")
+	cfg.Host = validators.ValidateHost(reader, "Database host (localhost): ", "localhost")
 
 	// Port validation with fallback
-	cfg.Port = ValidatePort(reader, "Database port (3306): ", 3306)
+	cfg.Port = validators.ValidatePort(reader, "Database port (3306): ", 3306)
 
 	// Database name validation
-	cfg.Name = PromptWithValidation(reader, "Database name (gofast_db): ", DatabaseNameValidator)
+	cfg.Name = validators.PromptWithValidation(reader, "Database name (gofast_db): ", validators.DatabaseNameValidator)
 	if cfg.Name == "" {
 		cfg.Name = "gofast_db"
 	}
 
 	// Database user validation
-	cfg.User = PromptWithValidation(reader, "Database user (root): ", UserNameValidator)
+	cfg.User = validators.PromptWithValidation(reader, "Database user (root): ", validators.UserNameValidator)
 	if cfg.User == "" {
 		cfg.User = "root"
 	}
@@ -291,19 +239,19 @@ func configurePostgreSQL(reader *bufio.Reader) (DatabaseConfig, error) {
 	}
 
 	// Host validation with fallback
-	cfg.Host = ValidateHost(reader, "Database host (localhost): ", "localhost")
+	cfg.Host = validators.ValidateHost(reader, "Database host (localhost): ", "localhost")
 
 	// Port validation with fallback
-	cfg.Port = ValidatePort(reader, "Database port (5432): ", 5432)
+	cfg.Port = validators.ValidatePort(reader, "Database port (5432): ", 5432)
 
 	// Database name validation
-	cfg.Name = PromptWithValidation(reader, "Database name (gofast_db): ", DatabaseNameValidator)
+	cfg.Name = validators.PromptWithValidation(reader, "Database name (gofast_db): ", validators.DatabaseNameValidator)
 	if cfg.Name == "" {
 		cfg.Name = "gofast_db"
 	}
 
 	// Database user validation
-	cfg.User = PromptWithValidation(reader, "Database user (postgres): ", PostgresUserNameValidator)
+	cfg.User = validators.PromptWithValidation(reader, "Database user (postgres): ", validators.PostgresUserNameValidator)
 	if cfg.User == "" {
 		cfg.User = "postgres"
 	}
@@ -332,13 +280,13 @@ func setupAuth(reader *bufio.Reader) (AuthConfig, error) {
 	}
 
 	// Email validation
-	cfg.SuperUser.Email = PromptWithValidation(reader, "Superuser email (admin@gofast.dev): ", EmailValidator)
+	cfg.SuperUser.Email = validators.PromptWithValidation(reader, "SuperUser email (admin@gofast.dev): ", validators.EmailValidator)
 	if cfg.SuperUser.Email == "" {
 		cfg.SuperUser.Email = "admin@gofast.dev"
 	}
 
 	// Password validation
-	cfg.SuperUser.Password = PromptWithValidation(reader, "Superuser password (admin123): ", PasswordValidator)
+	cfg.SuperUser.Password = validators.PromptWithValidation(reader, "SuperUser password (admin123): ", validators.PasswordValidator)
 	if cfg.SuperUser.Password == "" {
 		cfg.SuperUser.Password = "admin123"
 	}
@@ -432,7 +380,7 @@ func LoadConfig() (*Config, error) {
 		DBDriver:   getEnv("DB_DRIVER", "sqlite"),
 		DBHost:     getEnv("DB_HOST", ""),
 		DBPort:     getEnvInt("DB_PORT", 0),
-		DBName:     getEnv("DB_NAME", "data/gofast.db"),
+		DBName:     getEnv("DB_NAME", "storage/data.db"),
 		DBUser:     getEnv("DB_USER", ""),
 		DBPassword: getEnv("DB_PASSWORD", ""),
 
@@ -483,19 +431,19 @@ func (env *EnvConfig) ConvertToConfig() *Config {
 			},
 			JWTSecret: env.JWTSecret,
 		},
-		Collections: []Collection{}, // Will be loaded from migrations
+		Collections: []types.Collection{}, // Will be loaded from migrations
 		ServerPort:  env.ServerPort,
 	}
 }
 
 // LoadCollectionsFromMigrations loads collections from storage/migrations/ directory
-func LoadCollectionsFromMigrations() ([]Collection, error) {
+func LoadCollectionsFromMigrations() ([]types.Collection, error) {
 	migrationsDir := "storage/migrations"
 	
 	// Check if migrations directory exists
 	if _, err := os.Stat(migrationsDir); os.IsNotExist(err) {
 		// Return empty collections if no migrations directory
-		return []Collection{}, nil
+		return []types.Collection{}, nil
 	}
 
 	files, err := filepath.Glob(filepath.Join(migrationsDir, "*.json"))
@@ -503,14 +451,14 @@ func LoadCollectionsFromMigrations() ([]Collection, error) {
 		return nil, err
 	}
 
-	var collections []Collection
+	var collections []types.Collection
 	for _, file := range files {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			continue // Skip invalid files
 		}
 
-		var collection Collection
+		var collection types.Collection
 		if err := json.Unmarshal(data, &collection); err != nil {
 			continue // Skip invalid JSON
 		}
@@ -536,26 +484,26 @@ func LoadCompleteConfig() (*Config, error) {
 	}
 
 	// Add system users collection for CRUD endpoints
-	usersCollection := Collection{
+	usersCollection := types.Collection{
 		Name: "users",
-		Fields: []Field{
-			{Name: "id", Type: "uuid", Primary: true, Required: true},
-			{Name: "email", Type: "string", Required: true, Unique: true},
-			{Name: "password", Type: "string", Required: true},
-			{Name: "name", Type: "string"},
-			{Name: "avatar", Type: "string"},
-			{Name: "verified", Type: "bool"},
-			{Name: "email_verified", Type: "bool"},
-			{Name: "verification_token", Type: "string"},
-			{Name: "reset_token", Type: "string"},
-			{Name: "role", Type: "string", Required: true},
-			{Name: "created_at", Type: "timestamp"},
-			{Name: "updated_at", Type: "timestamp"},
+		Fields: []types.Field{
+			{Name: "id", Type: types.TypeUUID, Primary: true, Required: true},
+			{Name: "email", Type: types.TypeEmail, Required: true, Unique: true},
+			{Name: "password", Type: types.TypePassword, Required: true},
+			{Name: "name", Type: types.TypeString},
+			{Name: "avatar", Type: types.TypeString},
+			{Name: "verified", Type: types.TypeBool},
+			{Name: "email_verified", Type: types.TypeBool},
+			{Name: "verification_token", Type: types.TypeString},
+			{Name: "reset_token", Type: types.TypeString},
+			{Name: "role", Type: types.TypeString, Required: true},
+			{Name: "created_at", Type: types.TypeTimestamp},
+			{Name: "updated_at", Type: types.TypeTimestamp},
 		},
 	}
 
 	// Prepend users collection to make it appear first in Swagger
-	collections = append([]Collection{usersCollection}, collections...)
+	collections = append([]types.Collection{usersCollection}, collections...)
 	config.Collections = collections
 	return config, nil
 }
@@ -598,4 +546,3 @@ func generateSecureSecret() string {
 	}
 	return hex.EncodeToString(bytes)
 }
-

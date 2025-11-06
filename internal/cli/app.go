@@ -14,6 +14,7 @@ import (
 	"github.com/diegofxm/gofast/internal/auth"
 	"github.com/diegofxm/gofast/internal/config"
 	"github.com/diegofxm/gofast/internal/database"
+	"github.com/diegofxm/gofast/internal/types"
 )
 
 // RunCLI is the main entry point for CLI commands
@@ -52,12 +53,12 @@ func RunCLI() {
 }
 
 func printBanner() {
-	fmt.Println("GoFast Dynamic API v0.1.2")
+	fmt.Println("GoFast Dynamic API v0.1.3")
 	fmt.Println()
 }
 
 func printUsage() {
-	Title("GoFast Dynamic API v0.1.2")
+	Title("GoFast Dynamic API v0.1.3")
 	fmt.Println()
 
 	Subtitle("Usage")
@@ -553,26 +554,26 @@ func getNextMigrationNumber(migrationsDir string) (int, error) {
 	return maxNum + 1, nil
 }
 
-func createMigrationTemplate(name string) config.Collection {
+func createMigrationTemplate(name string) types.Collection {
 	// Extract table name from migration name
 	tableName := extractTableName(name)
 
-	return config.Collection{
+	return types.Collection{
 		Name: tableName,
-		Fields: []config.Field{
+		Fields: []types.Field{
 			{
 				Name:    "id",
-				Type:    "uuid",
+				Type:    types.TypeUUID,
 				Primary: true,
 			},
 			{
 				Name:     "created_at",
-				Type:     "timestamp",
+				Type:     types.TypeTimestamp,
 				Required: false,
 			},
 			{
 				Name:     "updated_at",
-				Type:     "timestamp",
+				Type:     types.TypeTimestamp,
 				Required: false,
 			},
 		},

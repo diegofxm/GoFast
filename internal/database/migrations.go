@@ -4,15 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"time"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
 	"github.com/diegofxm/gofast/internal/config"
 	"github.com/diegofxm/gofast/internal/models"
+	"github.com/diegofxm/gofast/internal/types"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
-
-
 
 // createMigrationsTable creates the migrations table using database-agnostic approach
 func createMigrationsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
@@ -20,13 +20,13 @@ func createMigrationsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	if db.Migrator().HasTable("_migrations") {
 		return nil // Table already exists
 	}
-	
+
 	// Get driver for database-specific SQL
 	driver, err := GetDriver(cfg)
 	if err != nil {
 		return err
 	}
-	
+
 	var createSQL string
 	switch driver.GetDriverName() {
 	case "postgres":
@@ -57,30 +57,30 @@ func createMigrationsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 			applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		)`
 	}
-	
+
 	return db.Exec(createSQL).Error
 }
 
 // createSuperUsersTable function removed - superusers are now unified in _users table
 
-// createAssetsTable creates the _assets table for library system
-func createAssetsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
+// createMediaTable creates the media table for library system (on-demand)
+func createMediaTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 	// Check if table already exists
-	if db.Migrator().HasTable("_assets") {
+	if db.Migrator().HasTable("media") {
 		return nil // Table already exists
 	}
-	
+
 	// Get driver for database-specific SQL
 	driver, err := GetDriver(cfg)
 	if err != nil {
 		return err
 	}
-	
+
 	var createSQL string
 	switch driver.GetDriverName() {
 	case "postgres":
 		createSQL = `
-		CREATE TABLE _assets (
+		CREATE TABLE media (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			filename VARCHAR(255) NOT NULL,
 			title VARCHAR(255),
@@ -91,12 +91,13 @@ func createAssetsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 			metadata TEXT,
 			related_to VARCHAR(255),
 			has_thumbnails BOOLEAN DEFAULT FALSE,
+			thumbnail_path VARCHAR(500),
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 		)`
 	case "sqlite":
 		createSQL = `
-		CREATE TABLE _assets (
+		CREATE TABLE media (
 			id TEXT PRIMARY KEY,
 			filename TEXT NOT NULL,
 			title TEXT,
@@ -107,12 +108,13 @@ func createAssetsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 			metadata TEXT,
 			related_to TEXT,
 			has_thumbnails INTEGER DEFAULT 0,
+			thumbnail_path TEXT,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`
 	default: // MySQL
 		createSQL = `
-		CREATE TABLE _assets (
+		CREATE TABLE media (
 			id VARCHAR(36) PRIMARY KEY,
 			filename VARCHAR(255) NOT NULL,
 			title VARCHAR(255),
@@ -123,32 +125,51 @@ func createAssetsTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 			metadata TEXT,
 			related_to VARCHAR(255),
 			has_thumbnails BOOLEAN DEFAULT FALSE,
+			thumbnail_path VARCHAR(500),
 			created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		)`
 	}
-	
+
 	return db.Exec(createSQL).Error
 }
 
-// createUsersTable creates the _users table using database-agnostic approach
-func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
-	// Check if table already exists
-	if db.Migrator().HasTable("_users") {
+// EnsureMediaTable creates the media table if it doesn't exist (on-demand)
+func EnsureMediaTable() error {
+	db := GetDB()
+	
+	// Simple check: if table exists, assume it's correct
+	if db.Migrator().HasTable("media") {
 		return nil // Table already exists
 	}
-	
+
+	// Get config for database type
+	cfg := config.DatabaseConfig{
+		Driver: os.Getenv("DB_DRIVER"),
+	}
+
+	log.Println("Creating media table on first upload...")
+	return createMediaTable(db, cfg)
+}
+
+// createSuperUsersTable creates the _superusers table using database-agnostic approach
+func createSuperUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
+	// Check if table already exists
+	if db.Migrator().HasTable("_superusers") {
+		return nil // Table already exists
+	}
+
 	// Get driver for database-specific SQL
 	driver, err := GetDriver(cfg)
 	if err != nil {
 		return err
 	}
-	
+
 	var createSQL string
 	switch driver.GetDriverName() {
 	case "postgres":
 		createSQL = `
-		CREATE TABLE _users (
+		CREATE TABLE _superusers (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 			email VARCHAR(255) UNIQUE NOT NULL,
 			password VARCHAR(255) NOT NULL,
@@ -164,7 +185,7 @@ func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 		)`
 	case "sqlite":
 		createSQL = `
-		CREATE TABLE _users (
+		CREATE TABLE _superusers (
 			id TEXT PRIMARY KEY,
 			email TEXT UNIQUE NOT NULL,
 			password TEXT NOT NULL,
@@ -180,7 +201,7 @@ func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 		)`
 	default: // MySQL
 		createSQL = `
-		CREATE TABLE _users (
+		CREATE TABLE _superusers (
 			id VARCHAR(36) PRIMARY KEY,
 			email VARCHAR(255) UNIQUE NOT NULL,
 			password VARCHAR(255) NOT NULL,
@@ -195,36 +216,36 @@ func createUsersTable(db *gorm.DB, cfg config.DatabaseConfig) error {
 			updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		)`
 	}
-	
+
 	return db.Exec(createSQL).Error
 }
 
 // SmartMigrate performs intelligent migrations preserving data
-func SmartMigrate(collections []config.Collection, cfg config.DatabaseConfig) error {
+func SmartMigrate(collections []types.Collection, cfg config.DatabaseConfig) error {
 	db := GetDB()
 
 	// Create migrations table using raw SQL to avoid PostgreSQL issues
 	if err := createMigrationsTable(db, cfg); err != nil {
 		return fmt.Errorf("failed to create migrations table: %w", err)
 	}
-	
-	// Note: _superusers table is no longer needed - users are unified in _users table
-	
-	// Create users table using raw SQL to avoid PostgreSQL issues
-	if err := createUsersTable(db, cfg); err != nil {
+
+	// Note: _superusers table contains system users (superusers, admins)
+
+	// Create superusers table using raw SQL to avoid PostgreSQL issues
+	if err := createSuperUsersTable(db, cfg); err != nil {
 		return fmt.Errorf("failed to create users table: %w", err)
 	}
-	
-	// Create assets table for library system
-	if err := createAssetsTable(db, cfg); err != nil {
-		return fmt.Errorf("failed to create assets table: %w", err)
+
+	// Create media table for library system
+	if err := createMediaTable(db, cfg); err != nil {
+		return fmt.Errorf("failed to create media table: %w", err)
 	}
-	
+
 	log.Println("System tables created/updated")
 
 	// Get current schema version
 	currentSchema := generateSchemaHash(collections)
-	
+
 	// Check if this schema is already applied
 	var existingMigration models.MigrationRecord
 	result := db.Where("version = ?", currentSchema).First(&existingMigration)
@@ -263,7 +284,7 @@ func SmartMigrate(collections []config.Collection, cfg config.DatabaseConfig) er
 }
 
 // migrateCollection migrates a single collection preserving data
-func migrateCollection(db *gorm.DB, collection config.Collection, cfg config.DatabaseConfig) error {
+func migrateCollection(db *gorm.DB, collection types.Collection, cfg config.DatabaseConfig) error {
 	tableName := collection.Name
 	log.Printf("Migrating collection: %s", tableName)
 
@@ -286,7 +307,7 @@ func migrateCollection(db *gorm.DB, collection config.Collection, cfg config.Dat
 }
 
 // updateExistingTable updates existing table preserving data
-func updateExistingTable(db *gorm.DB, collection config.Collection, cfg config.DatabaseConfig) error {
+func updateExistingTable(db *gorm.DB, collection types.Collection, cfg config.DatabaseConfig) error {
 	tableName := collection.Name
 	log.Printf("Updating existing table: %s", tableName)
 
@@ -309,22 +330,22 @@ func updateExistingTable(db *gorm.DB, collection config.Collection, cfg config.D
 			log.Printf("Added column: %s.%s", tableName, field.Name)
 
 			// Add foreign key constraint if relation exists
-			if field.Relation != "" {
+			if field.Relation != nil {
 				if err := AddForeignKey(db, tableName, field); err != nil {
 					log.Printf("Warning: Failed to add foreign key for %s.%s: %v", tableName, field.Name, err)
 				} else {
-					log.Printf("Added foreign key: %s.%s -> %s", tableName, field.Name, field.Relation)
+					log.Printf("Added foreign key: %s.%s -> %s", tableName, field.Name, field.Relation.Target)
 				}
 			}
 		} else {
 			// Column exists, check if type needs updating
 			existing := existingColumns[field.Name]
 			driver, _ := GetDriver(cfg)
-			newType := driver.GetSQLType(field.Type)
-			
+			newType := driver.GetSQLType(string(field.Type))
+
 			// Log type changes but don't auto-change to prevent data loss
 			if existing.Type != newType {
-				log.Printf("Column type change detected for %s.%s: %s -> %s (manual migration required)", 
+				log.Printf("Column type change detected for %s.%s: %s -> %s (manual migration required)",
 					tableName, field.Name, existing.Type, newType)
 			}
 		}
@@ -337,7 +358,7 @@ func updateExistingTable(db *gorm.DB, collection config.Collection, cfg config.D
 }
 
 // generateSchemaHash generates a hash for the current schema
-func generateSchemaHash(collections []config.Collection) string {
+func generateSchemaHash(collections []types.Collection) string {
 	data, _ := json.Marshal(collections)
 	return fmt.Sprintf("v%d", len(string(data))%10000) // Simple hash for demo
 }
@@ -346,7 +367,7 @@ func generateSchemaHash(collections []config.Collection) string {
 func GetMigrationHistory() ([]models.MigrationRecord, error) {
 	db := GetDB()
 	var migrations []models.MigrationRecord
-	
+
 	err := db.Order("applied_at DESC").Find(&migrations).Error
 	return migrations, err
 }

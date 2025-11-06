@@ -7,10 +7,13 @@ import (
 
 	"gorm.io/gorm"
 	"github.com/diegofxm/gofast/internal/config"
+	"github.com/diegofxm/gofast/internal/types"
 )
 
-// CreateTable creates a new table with all fields and constraints
-func CreateTable(db *gorm.DB, collection config.Collection, cfg config.DatabaseConfig) error {
+// Note: Conversion functions removed - now using types.Collection directly
+
+// CreateTable creates a new table using types.Collection
+func CreateTable(db *gorm.DB, collection types.Collection, cfg config.DatabaseConfig) error {
 	log.Printf("Creating table: %s (driver: %s)", collection.Name, cfg.Driver)
 	
 	// For PostgreSQL, always use raw SQL for consistency with UUID types
@@ -31,7 +34,7 @@ func CreateTable(db *gorm.DB, collection config.Collection, cfg config.DatabaseC
 }
 
 // createTableWithGORM creates table using GORM (original method)
-func createTableWithGORM(db *gorm.DB, collection config.Collection, cfg config.DatabaseConfig) error {
+func createTableWithGORM(db *gorm.DB, collection types.Collection, cfg config.DatabaseConfig) error {
 	var columns []string
 	var foreignKeys []string
 
@@ -41,7 +44,7 @@ func createTableWithGORM(db *gorm.DB, collection config.Collection, cfg config.D
 		columns = append(columns, columnDef)
 
 		// Collect foreign key constraints
-		if field.Relation != "" {
+		if field.Relation != nil {
 			fkConstraint := buildForeignKeyConstraint(collection.Name, field)
 			if fkConstraint != "" {
 				foreignKeys = append(foreignKeys, fkConstraint)
@@ -80,15 +83,15 @@ func createTableWithGORM(db *gorm.DB, collection config.Collection, cfg config.D
 }
 
 // AddColumn adds a new column to existing table
-func AddColumn(db *gorm.DB, tableName string, field config.Field, cfg config.DatabaseConfig) error {
+func AddColumn(db *gorm.DB, tableName string, field types.Field, cfg config.DatabaseConfig) error {
 	columnDef := buildColumnDefinition(field, cfg)
 	query := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s", tableName, columnDef)
 	return db.Exec(query).Error
 }
 
 // AddForeignKey adds a foreign key constraint to existing table
-func AddForeignKey(db *gorm.DB, tableName string, field config.Field) error {
-	if field.Relation == "" {
+func AddForeignKey(db *gorm.DB, tableName string, field types.Field) error {
+	if field.Relation == nil {
 		return nil
 	}
 
@@ -102,11 +105,11 @@ func AddForeignKey(db *gorm.DB, tableName string, field config.Field) error {
 }
 
 // buildColumnDefinition builds SQL column definition from field config
-func buildColumnDefinition(field config.Field, cfg config.DatabaseConfig) string {
+func buildColumnDefinition(field types.Field, cfg config.DatabaseConfig) string {
 	var parts []string
 
 	// Column name and type
-	columnType := getSQLTypeWithDriver(field.Type, cfg)
+	columnType := getSQLTypeWithDriver(string(field.Type), cfg)
 	parts = append(parts, fmt.Sprintf("%s %s", field.Name, columnType))
 
 	// Primary key
@@ -143,27 +146,20 @@ func buildColumnDefinition(field config.Field, cfg config.DatabaseConfig) string
 }
 
 // buildForeignKeyConstraint builds foreign key constraint from relation
-func buildForeignKeyConstraint(tableName string, field config.Field) string {
-	if field.Relation == "" {
+func buildForeignKeyConstraint(tableName string, field types.Field) string {
+	if field.Relation == nil {
 		return ""
 	}
 
-	// Parse relation format: "table.column"
-	parts := strings.Split(field.Relation, ".")
-	if len(parts) != 2 {
-		log.Printf("Invalid relation format: %s (expected table.column)", field.Relation)
-		return ""
-	}
-
-	refTable := parts[0]
-	refColumn := parts[1]
+	// Use relation target and field from RelationConfig
+	targetTable := field.Relation.Target
+	targetField := "id" // Default to id - RelationConfig may not have Field property yet
 
 	// Generate constraint name
 	constraintName := fmt.Sprintf("fk_%s_%s", tableName, field.Name)
 
-	// Build foreign key constraint (simplified for compatibility)
-	return fmt.Sprintf("CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s(%s)",
-		constraintName, field.Name, refTable, refColumn)
+	// Return foreign key constraint
+	return fmt.Sprintf("CONSTRAINT %s FOREIGN KEY (%s) REFERENCES %s(%s)", constraintName, field.Name, targetTable, targetField)
 }
 
 
@@ -179,7 +175,7 @@ func getSQLTypeWithDriver(fieldType string, cfg config.DatabaseConfig) string {
 }
 
 // hasField checks if a field exists in the collection
-func hasField(fields []config.Field, fieldName string) bool {
+func hasField(fields []types.Field, fieldName string) bool {
 	for _, field := range fields {
 		if field.Name == fieldName {
 			return true
@@ -266,7 +262,7 @@ type ColumnInfo struct {
 }
 
 // createTableWithRawSQL creates table using raw SQL for PostgreSQL compatibility
-func createTableWithRawSQL(db *gorm.DB, collection config.Collection, cfg config.DatabaseConfig) error {
+func createTableWithRawSQL(db *gorm.DB, collection types.Collection, cfg config.DatabaseConfig) error {
 	// Get driver for database-specific SQL
 	driver, err := GetDriver(cfg)
 	if err != nil {
@@ -282,10 +278,10 @@ func createTableWithRawSQL(db *gorm.DB, collection config.Collection, cfg config
 		var columnDef string
 		
 		// Column name and type
-		fieldType := driver.GetSQLType(field.Type)
+		fieldType := driver.GetSQLType(string(field.Type))
 		
 		// Handle special cases for PostgreSQL UUID primary keys
-		if driver.GetDriverName() == "postgres" && field.Type == "uuid" && field.Primary {
+		if driver.GetDriverName() == "postgres" && string(field.Type) == "uuid" && field.Primary {
 			fieldType = "UUID DEFAULT gen_random_uuid()"
 		}
 		
@@ -307,16 +303,13 @@ func createTableWithRawSQL(db *gorm.DB, collection config.Collection, cfg config
 		columns = append(columns, columnDef)
 		
 		// Handle foreign keys
-		if field.Relation != "" {
-			parts := strings.Split(field.Relation, ".")
-			if len(parts) == 2 {
-				tableName := parts[0]
-				columnName := parts[1]
-				foreignKeys = append(foreignKeys, fmt.Sprintf(
-					"FOREIGN KEY (%s) REFERENCES %s(%s)", 
-					field.Name, tableName, columnName,
-				))
-			}
+		if field.Relation != nil {
+			targetTable := field.Relation.Target
+			targetField := "id" // Default to id
+			foreignKeys = append(foreignKeys, fmt.Sprintf(
+				"FOREIGN KEY (%s) REFERENCES %s(%s)", 
+				field.Name, targetTable, targetField,
+			))
 		}
 	}
 	

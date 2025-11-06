@@ -23,7 +23,8 @@ type Asset struct {
 	RelatedTo string `json:"related_to"` // "products:123" or null
 	
 	// Thumbnails (only for images)
-	HasThumbnails bool `gorm:"default:false" json:"has_thumbnails"`
+	HasThumbnails bool   `gorm:"default:false" json:"has_thumbnails"`
+	ThumbnailPath string `json:"thumbnail_path"`
 	
 	// System fields
 	CreatedAt time.Time `json:"created_at"`
@@ -32,7 +33,7 @@ type Asset struct {
 
 // TableName returns the table name for Asset model
 func (Asset) TableName() string {
-	return "_assets"
+	return "media"
 }
 
 // IsImage checks if the asset is an image

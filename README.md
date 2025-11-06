@@ -1,4 +1,4 @@
-# GoFast Dynamic API v0.1.2
+# GoFast Dynamic API v0.1.3
 
 🚀 **Professional Headless CMS & API Framework** - Built for modern applications
 

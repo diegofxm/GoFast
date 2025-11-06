@@ -20,7 +20,7 @@ type User struct {
 
 // TableName returns the table name for User (system table with underscore)
 func (User) TableName() string {
-	return "_users"
+	return "_superusers"
 }
 
 // IsAdmin checks if user has admin role

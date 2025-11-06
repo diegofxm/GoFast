@@ -8,12 +8,15 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 
-	"github.com/diegofxm/gofast/internal/config"
 	"github.com/diegofxm/gofast/internal/database"
+	"github.com/diegofxm/gofast/internal/types"
+	"github.com/diegofxm/gofast/internal/validators"
 )
 
+// Note: Conversion functions removed - now using types.Collection directly
+
 // CreateListHandler creates a handler to list all records from a collection
-func CreateListHandler(collection config.Collection) fiber.Handler {
+func CreateListHandler(collection types.Collection) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		db := database.GetDB()
 		
@@ -69,8 +72,8 @@ func CreateListHandler(collection config.Collection) fiber.Handler {
 	}
 }
 
-// CreateCreateHandler creates a handler to create a new record
-func CreateCreateHandler(collection config.Collection) fiber.Handler {
+// CreateHandler creates a handler to create a new record
+func CreateHandler(collection types.Collection) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		db := database.GetDB()
 
@@ -79,7 +82,16 @@ func CreateCreateHandler(collection config.Collection) fiber.Handler {
 			return c.Status(400).JSON(fiber.Map{"error": "Invalid JSON"})
 		}
 
-		// Validate required fields and set defaults
+		// Validate data using validators module
+		validator := validators.NewDataValidator(db)
+		if err := validator.ValidateCreate(collection, data); err != nil {
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Validation failed",
+				"details": err.Error(),
+			})
+		}
+
+		// Process validated data
 		processedData := make(map[string]interface{})
 		
 		for _, field := range collection.Fields {
@@ -146,7 +158,7 @@ func CreateCreateHandler(collection config.Collection) fiber.Handler {
 }
 
 // CreateGetHandler creates a handler to get a single record by ID
-func CreateGetHandler(collection config.Collection) fiber.Handler {
+func CreateGetHandler(collection types.Collection) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		db := database.GetDB()
 		id := c.Params("id")
@@ -203,7 +215,7 @@ func CreateGetHandler(collection config.Collection) fiber.Handler {
 }
 
 // CreateUpdateHandler creates a handler to update a record
-func CreateUpdateHandler(collection config.Collection) fiber.Handler {
+func CreateUpdateHandler(collection types.Collection) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		db := database.GetDB()
 		id := c.Params("id")
@@ -215,6 +227,15 @@ func CreateUpdateHandler(collection config.Collection) fiber.Handler {
 
 		// Remove ID from update data
 		delete(data, "id")
+		
+		// Validate update data using validators module
+		validator := validators.NewDataValidator(db)
+		if err := validator.ValidateUpdate(collection, id, data); err != nil {
+			return c.Status(400).JSON(fiber.Map{
+				"error": "Validation failed",
+				"details": err.Error(),
+			})
+		}
 		
 		// Add updated_at timestamp
 		data["updated_at"] = time.Now()
@@ -273,7 +294,7 @@ func CreateUpdateHandler(collection config.Collection) fiber.Handler {
 }
 
 // CreateDeleteHandler creates a handler to delete a record
-func CreateDeleteHandler(collection config.Collection) fiber.Handler {
+func CreateDeleteHandler(collection types.Collection) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		db := database.GetDB()
 		id := c.Params("id")

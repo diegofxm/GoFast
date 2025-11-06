@@ -14,19 +14,25 @@ import (
 	"github.com/diegofxm/gofast/internal/collections"
 	"github.com/diegofxm/gofast/internal/config"
 	"github.com/diegofxm/gofast/internal/database"
+	"github.com/diegofxm/gofast/internal/docs"
+	"github.com/diegofxm/gofast/internal/library"
+	"github.com/diegofxm/gofast/internal/middlewares"
 	"github.com/diegofxm/gofast/internal/models"
+	"github.com/diegofxm/gofast/internal/types"
 )
 
 // Server represents the API server
 type Server struct {
-	app    *fiber.App
-	config *config.Config
+	app            *fiber.App
+	config         *config.Config
+	docsGenerator  *docs.SwaggerGenerator
+	libraryHandler *library.LibraryHandler
 }
 
 // NewServer creates a new API server
 func NewServer(cfg *config.Config) *Server {
 	app := fiber.New(fiber.Config{
-		AppName: "GoFast Dynamic API v0.1.2",
+		AppName: "GoFast Dynamic API v0.1.3",
 		ErrorHandler: func(c *fiber.Ctx, err error) error {
 			code := fiber.StatusInternalServerError
 			if e, ok := err.(*fiber.Error); ok {
@@ -41,8 +47,10 @@ func NewServer(cfg *config.Config) *Server {
 	app.Use(cors.New())
 
 	server := &Server{
-		app:    app,
-		config: cfg,
+		app:            app,
+		config:         cfg,
+		docsGenerator:  docs.NewSwaggerGenerator(cfg),
+		libraryHandler: library.NewLibraryHandler(),
 	}
 
 	server.setupRoutes()
@@ -59,40 +67,50 @@ func (s *Server) Start(addr string) error {
 
 // setupRoutes configures all routes
 func (s *Server) setupRoutes() {
+	// Root endpoint - redirect to docs
+	s.app.Get("/", func(c *fiber.Ctx) error {
+		return c.Redirect("/docs/")
+	})
+
+	// Favicon (simple response to avoid 404s)
+	s.app.Get("/favicon.ico", func(c *fiber.Ctx) error {
+		return c.Status(204).Send(nil) // No Content
+	})
+
 	// Health check
 	s.app.Get("/health", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{
-			"status":      "ok",
-			"service":     "GoFast",
-			"collections": len(s.config.Collections),
-		})
+		return c.JSON(fiber.Map{"status": "ok", "version": "0.1.3"})
 	})
 
-	// Root info
-	s.app.Get("/", func(c *fiber.Ctx) error {
-		return c.JSON(fiber.Map{
-			"message":     "GoFast API",
-			"collections": len(s.config.Collections),
-			"endpoints": fiber.Map{
-				"health": "/health",
-				"login":  "/auth/login",
-				"api":    "/api/v1/",
-				"docs":   "/docs/",
-			},
-		})
-	})
+	// Swagger JSON endpoints (MUST be before wildcard routes)
+	swaggerHandler := func(c *fiber.Ctx) error {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("Swagger generation error: %v", r)
+			}
+		}()
 
-	// API documentation
-	s.setupDocsRoutes()
-	s.app.Get("/docs/*", swagger.HandlerDefault)
+		doc := s.docsGenerator.GenerateSwaggerDoc()
 
-	// Auth routes
+		c.Set("Content-Type", "application/json")
+		return c.JSON(doc)
+	}
+	s.app.Get("/docs/swagger.json", swaggerHandler)
+	s.app.Get("/swagger.json", swaggerHandler)
+	s.app.Get("/doc.json", swaggerHandler)
+
+	// Swagger UI with default configuration
+	s.app.Get("/docs/*", swagger.New(swagger.Config{
+		URL: "/doc.json", // Usar nuestro endpoint que SÍ funciona
+	}))
+
+	// Authentication routes
 	s.setupAuthRoutes()
 
-	// Library routes
-	s.setupLibraryRoutes()
+	// Library routes (using new library handler)
+	s.libraryHandler.SetupRoutes(s.app, s.config.Auth.JWTSecret)
 
-	// API routes
+	// Dynamic API routes
 	s.setupAPIRoutes()
 }
 
@@ -248,18 +266,12 @@ func (s *Server) setupAuthRoutes() {
 
 	// Profile endpoint - Get current user profile
 	authGroup.Get("/profile", func(c *fiber.Ctx) error {
-		token := c.Get("Authorization")
-		if token == "" {
-			return c.Status(401).JSON(fiber.Map{"error": "Missing authorization header"})
-		}
-
-		token = strings.TrimPrefix(token, "Bearer ")
-		claims, err := auth.ValidateJWT(token, s.config.Auth.JWTSecret)
+		claims, err := middlewares.GetTokenFromHeader(c, s.config.Auth.JWTSecret)
 		if err != nil {
-			return c.Status(401).JSON(fiber.Map{"error": "Invalid token"})
+			return c.Status(401).JSON(fiber.Map{"error": err.Error()})
 		}
 
-		userID := (*claims)["user_id"].(string)
+		userID := claims["user_id"].(string)
 
 		// Get user (unified model works for all roles)
 		var user models.User
@@ -349,45 +361,27 @@ func (s *Server) setupAuthRoutes() {
 		}
 
 		token = strings.TrimPrefix(token, "Bearer ")
-		claims, err := auth.ValidateJWT(token, s.config.Auth.JWTSecret)
+		_, err := auth.ValidateJWT(token, s.config.Auth.JWTSecret)
 		if err != nil {
 			return c.Status(401).JSON(fiber.Map{"error": "Invalid token"})
-		}
-
-		role := (*claims)["role"].(string)
-		userType := (*claims)["user_type"].(string)
-
-		// Only admins and superusers can list users
-		if role != "admin" && userType != "superuser" {
-			return c.Status(403).JSON(fiber.Map{"error": "Access denied. Admin role required"})
 		}
 
 		db := database.GetDB()
 		var users []models.User
 
-		if err := db.Find(&users).Error; err != nil {
+		// Exclude superusers from API exposure
+		if err := db.Where("role != ?", "superuser").Find(&users).Error; err != nil {
 			return c.Status(500).JSON(fiber.Map{"error": "Failed to fetch users"})
 		}
 
-		// Format response without sensitive data
-		var usersResponse []fiber.Map
-		for _, user := range users {
-			usersResponse = append(usersResponse, fiber.Map{
-				"id":             user.ID,
-				"email":          user.Email,
-				"name":           user.Name,
-				"avatar":         user.Avatar,
-				"verified":       user.Verified,
-				"email_verified": user.EmailVerified,
-				"role":           user.Role,
-				"created_at":     user.CreatedAt,
-				"updated_at":     user.UpdatedAt,
-			})
+		// Remove password from response
+		for i := range users {
+			users[i].Password = ""
 		}
 
 		return c.JSON(fiber.Map{
-			"users": usersResponse,
-			"total": len(usersResponse),
+			"users": users,
+			"total": len(users),
 		})
 	})
 
@@ -414,21 +408,8 @@ func (s *Server) setupAuthRoutes() {
 func (s *Server) setupAPIRoutes() {
 	api := s.app.Group("/api/v1")
 
-	// Auth middleware for API routes
-	api.Use(func(c *fiber.Ctx) error {
-		token := c.Get("Authorization")
-		if token == "" {
-			return c.Status(401).JSON(fiber.Map{"error": "Missing authorization header"})
-		}
-
-		token = strings.TrimPrefix(token, "Bearer ")
-		_, err := auth.ValidateJWT(token, s.config.Auth.JWTSecret)
-		if err != nil {
-			return c.Status(401).JSON(fiber.Map{"error": "Invalid token"})
-		}
-
-		return c.Next()
-	})
+	// Auth middleware for API routes - basic JWT authentication
+	api.Use(middlewares.RequireAuth(s.config.Auth.JWTSecret))
 
 	// Create routes for each collection (exclude system tables except users)
 	for _, collection := range s.config.Collections {
@@ -465,7 +446,7 @@ func (s *Server) setupAPIRoutes() {
 }
 
 // setupCollectionRoutes creates CRUD routes for a collection
-func (s *Server) setupCollectionRoutes(router fiber.Router, collection config.Collection) {
+func (s *Server) setupCollectionRoutes(router fiber.Router, collection types.Collection) {
 	collectionName := strings.ToLower(collection.Name)
 	collectionGroup := router.Group("/" + collectionName)
 
@@ -473,7 +454,7 @@ func (s *Server) setupCollectionRoutes(router fiber.Router, collection config.Co
 	collectionGroup.Get("/", collections.CreateListHandler(collection))
 
 	// POST /api/v1/collection - Create new record
-	collectionGroup.Post("/", collections.CreateCreateHandler(collection))
+	collectionGroup.Post("/", collections.CreateHandler(collection))
 
 	// GET /api/v1/collection/:id - Get single record
 	collectionGroup.Get("/:id", collections.CreateGetHandler(collection))

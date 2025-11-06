@@ -12,15 +12,9 @@ import (
 	"github.com/diegofxm/gofast/internal/models"
 )
 
-
-
 // EnsureSuperUser creates the default superuser if it doesn't exist
 func EnsureSuperUser(cfg config.AuthConfig) error {
 	db := database.GetDB()
-
-	// Debug: Print configuration values
-	log.Printf("DEBUG: SuperUser Email: '%s'", cfg.SuperUser.Email)
-	log.Printf("DEBUG: SuperUser Password: '%s'", cfg.SuperUser.Password)
 
 	// Check if any superuser exists (using unified User model)
 	var count int64
@@ -48,7 +42,6 @@ func EnsureSuperUser(cfg config.AuthConfig) error {
 		}
 
 		log.Printf("Superuser created: %s", cfg.SuperUser.Email)
-		log.Printf("Password: %s", cfg.SuperUser.Password)
 		log.Println("Please change the default password!")
 	} else {
 		log.Println("Superuser already exists")
@@ -56,4 +49,3 @@ func EnsureSuperUser(cfg config.AuthConfig) error {
 
 	return nil
 }
-
